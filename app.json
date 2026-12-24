@@ -1,0 +1,16 @@
+
+{
+  "expo": {
+    "name": "AI My Eye",
+    "slug": "ai-my-eye",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "android": {
+      "package": "com.aimyeye.assistant"
+    }
+  }
+}
