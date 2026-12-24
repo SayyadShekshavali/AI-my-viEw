@@ -1,3 +1,4 @@
+
 {
   "expo": {
     "name": "AI My Eye",
@@ -5,11 +6,16 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "icon": "./assets/images/logo.webp",
     "assetBundlePatterns": [
       "**/*"
     ],
     "android": {
-      "package": "com.aimyeye.assistant"
+      "package": "com.aimyeye.assistant",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/logo.webp",
+        "backgroundColor": "#FFFFFF"
+      }
     },
     "extra": {
       "eas": {
