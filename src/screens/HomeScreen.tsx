@@ -203,7 +203,6 @@ export default function HomeScreen() {
             isActive={true}
             pixelFormat="yuv"
             fps={10}
-            frameProcessorFps={3}
             frameProcessor={frameProcessor}
           />
 
