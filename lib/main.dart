@@ -40,12 +40,16 @@ class HomeScreen extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(
-                Icons.visibility,
-                size: 90,
-                color: Colors.blue,
+              // AI My Eye Logo
+              Image.asset(
+                'assets/images/logo.webp',
+                width: 160,
+                height: 160,
+                fit: BoxFit.contain,
               ),
+
               const SizedBox(height: 24),
+
               const Text(
                 'AI My Eye',
                 style: TextStyle(
@@ -53,24 +57,32 @@ class HomeScreen extends StatelessWidget {
                   fontWeight: FontWeight.bold,
                 ),
               ),
+
               const SizedBox(height: 12),
+
               const Text(
                 'Your AI-powered vision assistant.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 18),
               ),
+
               const SizedBox(height: 32),
+
               const Text(
                 'Helping you understand the world around you.',
                 textAlign: TextAlign.center,
               ),
+
               const SizedBox(height: 32),
+
               ElevatedButton.icon(
                 onPressed: () {},
                 icon: const Icon(Icons.camera_alt),
                 label: const Text('Camera Coming Soon'),
               ),
+
               const SizedBox(height: 16),
+
               const Text(
                 'Initial development build',
                 style: TextStyle(color: Colors.grey),
