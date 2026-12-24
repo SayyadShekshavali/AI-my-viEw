@@ -10,6 +10,16 @@
     "assetBundlePatterns": [
       "**/*"
     ],
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow AI My Eye to use your camera.",
+          "microphonePermission": "Allow AI My Eye to use your microphone.",
+          "recordAudioAndroid": false
+        }
+      ]
+    ],
     "android": {
       "package": "com.aimyeye.assistant",
       "adaptiveIcon": {
