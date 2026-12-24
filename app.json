@@ -1,4 +1,3 @@
-
 {
   "expo": {
     "name": "AI My Eye",
@@ -11,6 +10,11 @@
     ],
     "android": {
       "package": "com.aimyeye.assistant"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "6e65cd8e-b96e-4226-8edc-5bac6cf05657"
+      }
     }
   }
 }
