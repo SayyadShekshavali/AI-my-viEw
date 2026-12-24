@@ -17,7 +17,12 @@
     "expo-camera": "~17.0.8",
     "babel-preset-expo": "~54.0.12",
     "react": "19.1.0",
-    "react-native": "0.81.5"
+    "react-native": "0.81.5",
+    "react-native-vision-camera": "4.7.2",
+    "react-native-worklets-core": "1.6.3",
+    "react-native-fast-tflite": "3.0.1",
+    "react-native-nitro-modules": "0.37.2",
+    "vision-camera-resize-plugin": "3.2.0"
   },
   "devDependencies": {
     "@types/react": "~19.1.10",
