@@ -6,6 +6,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "newArchEnabled": true,
     "icon": "./assets/images/logo.webp",
     "assetBundlePatterns": [
       "**/*"
@@ -18,7 +19,17 @@
           "microphonePermission": "Allow AI My Eye to use your microphone.",
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "AI My Eye needs camera access to detect objects.",
+          "enableMicrophonePermission": false,
+          "enableFrameProcessors": true,
+          "enableCodeScanner": false
+        }
+      ],
+      "react-native-fast-tflite"
     ],
     "android": {
       "package": "com.aimyeye.assistant",
