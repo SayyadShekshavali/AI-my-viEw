@@ -1,176 +1,288 @@
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 import {
   View,
   Text,
-  Image,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
+  ScrollView,
 } from 'react-native';
 
 import {
-  CameraView,
-  useCameraPermissions,
-} from 'expo-camera';
+  Camera,
+  useCameraDevice,
+  useCameraPermission,
+  useFrameProcessor,
+} from 'react-native-vision-camera';
+
+import {
+  useTensorflowModel,
+} from 'react-native-fast-tflite';
+
+import { NitroModules } from 'react-native-nitro-modules';
+import { Worklets } from 'react-native-worklets-core';
+import { useResizePlugin } from 'vision-camera-resize-plugin';
+
+import {
+  decodeYoloV8,
+  Detection,
+} from '../services/yolo';
+
+const MODEL_SIZE = 320;
+const PIXELS = MODEL_SIZE * MODEL_SIZE;
 
 export default function HomeScreen() {
-  const [permission, requestPermission] =
-    useCameraPermissions();
+  const device = useCameraDevice('back');
 
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const {
+    hasPermission,
+    requestPermission,
+  } = useCameraPermission();
 
-  const cameraRef = useRef<CameraView>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [detections, setDetections] = useState<Detection[]>([]);
+  const [lastUpdated, setLastUpdated] = useState('');
 
-  const openCamera = async () => {
-    if (permission?.granted) {
-      setCameraOpen(true);
-      return;
+  const model = useTensorflowModel(
+    require('../../assets/models/yolov8n.tflite'),
+    []
+  );
+
+  const actualModel =
+    model.state === 'loaded' ? model.model : undefined;
+
+  const boxedModel = useMemo(
+    () => (
+      actualModel
+        ? NitroModules.box(actualModel)
+        : undefined
+    ),
+    [actualModel]
+  );
+
+  const { resize } = useResizePlugin();
+
+  const updateDetections = Worklets.createRunOnJS(
+    (items: Detection[]) => {
+      setDetections(items);
+      setLastUpdated(new Date().toLocaleTimeString());
     }
+  );
 
-    const result = await requestPermission();
+  const frameProcessor = useFrameProcessor(
+    (frame) => {
+      'worklet';
 
-    if (result.granted) {
-      setCameraOpen(true);
-    } else {
-      Alert.alert(
-        'Camera permission required',
-        'Please allow camera access in your phone settings to use AI My Eye.'
-      );
-    }
-  };
+      if (boxedModel == null) {
+        return;
+      }
 
-  const capturePhoto = async () => {
-    if (!cameraRef.current || loading) {
-      return;
-    }
+      const tflite = boxedModel.unbox();
 
-    try {
-      setLoading(true);
-
-      const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.7,
+      // Resize camera frame and convert RGB pixels
+      // to normalized float32 values.
+      const resized = resize(frame, {
+        scale: {
+          width: MODEL_SIZE,
+          height: MODEL_SIZE,
+        },
+        pixelFormat: 'rgb',
+        dataType: 'float32',
       });
 
-      if (photo?.uri) {
-        setPhotoUri(photo.uri);
+      // The YOLO model expects NCHW:
+      // [1, 3, 320, 320]
+      // Resize plugin produces HWC:
+      // [320, 320, 3]
+      const chw = new Float32Array(3 * PIXELS);
+
+      for (let i = 0; i < PIXELS; i++) {
+        const source = i * 3;
+
+        chw[i] = resized[source];
+        chw[PIXELS + i] = resized[source + 1];
+        chw[2 * PIXELS + i] = resized[source + 2];
       }
-    } catch (error) {
-      Alert.alert(
-        'Camera error',
-        'Unable to capture the photo. Please try again.'
+
+      const inputBuffer = chw.buffer.slice(
+        chw.byteOffset,
+        chw.byteOffset + chw.byteLength
       );
-    } finally {
-      setLoading(false);
+
+      // Run offline TensorFlow Lite inference.
+      const outputs = tflite.runSync([inputBuffer]);
+
+      if (outputs.length === 0) {
+        return;
+      }
+
+      const results = decodeYoloV8(outputs[0]);
+
+      updateDetections(results);
+    },
+    [boxedModel, resize, updateDetections]
+  );
+
+  useEffect(() => {
+    if (!hasPermission) {
+      requestPermission();
     }
-  };
+  }, [hasPermission, requestPermission]);
 
   const closeCamera = () => {
-    setCameraOpen(false);
-    setPhotoUri(null);
+    setCameraActive(false);
+    setDetections([]);
   };
 
-  if (!permission) {
+  if (!hasPermission) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color="#1565C0" />
+        <Text style={styles.title}>AI My Eye</Text>
         <Text style={styles.message}>
-          Loading camera permission...
+          Camera permission is required.
+        </Text>
+
+        <TouchableOpacity
+          style={styles.button}
+          onPress={requestPermission}
+        >
+          <Text style={styles.buttonText}>
+            Allow Camera
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (model.state === 'error') {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.title}>
+          Model loading failed
+        </Text>
+        <Text style={styles.message}>
+          {model.error.message}
         </Text>
       </View>
     );
   }
 
-  if (cameraOpen) {
+  if (model.state !== 'loaded') {
     return (
-      <View style={styles.cameraContainer}>
-        {photoUri ? (
-          <Image
-            source={{ uri: photoUri }}
-            style={styles.preview}
-            resizeMode="contain"
-            accessibilityLabel="Captured photograph"
-          />
-        ) : (
-          <CameraView
-            ref={cameraRef}
-            style={styles.camera}
-            facing="back"
-          />
-        )}
+      <View style={styles.center}>
+        <ActivityIndicator
+          size="large"
+          color="#1565C0"
+        />
+        <Text style={styles.message}>
+          Loading YOLO AI model...
+        </Text>
+      </View>
+    );
+  }
 
-        <View style={styles.cameraControls}>
-          <TouchableOpacity
-            style={styles.secondaryButton}
-            onPress={closeCamera}
-            accessibilityRole="button"
-            accessibilityLabel="Close camera"
-          >
-            <Text style={styles.buttonText}>Close</Text>
-          </TouchableOpacity>
-
-          {photoUri ? (
-            <TouchableOpacity
-              style={styles.captureButton}
-              onPress={() => setPhotoUri(null)}
-              accessibilityRole="button"
-              accessibilityLabel="Take another photo"
-            >
-              <Text style={styles.buttonText}>Retake</Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={styles.captureButton}
-              onPress={capturePhoto}
-              disabled={loading}
-              accessibilityRole="button"
-              accessibilityLabel="Capture photograph"
-            >
-              {loading ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.buttonText}>Capture</Text>
-              )}
-            </TouchableOpacity>
-          )}
-        </View>
+  if (!device) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.message}>
+          No back camera available.
+        </Text>
       </View>
     );
   }
 
   return (
     <View style={styles.container}>
-      <Image
-        source={require('../../assets/images/logo.webp')}
-        style={styles.logo}
-        resizeMode="contain"
-        accessibilityLabel="AI My Eye logo"
-      />
+      {cameraActive ? (
+        <>
+          <Camera
+            style={StyleSheet.absoluteFill}
+            device={device}
+            isActive={true}
+            pixelFormat="yuv"
+            fps={10}
+            frameProcessorFps={3}
+            frameProcessor={frameProcessor}
+          />
 
-      <Text style={styles.title}>AI My Eye</Text>
+          <View style={styles.topPanel}>
+            <Text style={styles.panelTitle}>
+              LIVE OBJECT DETECTION
+            </Text>
+            <Text style={styles.panelSubtitle}>
+              YOLOv8n · Offline AI
+            </Text>
+          </View>
 
-      <Text style={styles.subtitle}>
-        Your AI-powered vision assistant.
-      </Text>
+          <View style={styles.bottomPanel}>
+            <Text style={styles.sectionTitle}>
+              Detected objects ({detections.length})
+            </Text>
 
-      <TouchableOpacity
-        style={styles.button}
-        onPress={openCamera}
-        accessibilityRole="button"
-        accessibilityLabel="Open camera"
-      >
-        <Text style={styles.buttonText}>
-          Open Camera
-        </Text>
-      </TouchableOpacity>
+            <ScrollView
+              style={styles.detectionList}
+              nestedScrollEnabled
+            >
+              {detections.length === 0 ? (
+                <Text style={styles.emptyText}>
+                  Looking for objects...
+                </Text>
+              ) : (
+                detections.map((item, index) => (
+                  <View
+                    key={`${item.classId}-${index}`}
+                    style={styles.detectionItem}
+                  >
+                    <Text style={styles.objectName}>
+                      {item.label}
+                    </Text>
 
-      <Text style={styles.footer}>
-        Empowering vision through AI
-      </Text>
+                    <Text style={styles.confidence}>
+                      {(item.confidence * 100).toFixed(1)}%
+                    </Text>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+
+            <Text style={styles.timestamp}>
+              {lastUpdated
+                ? `Updated: ${lastUpdated}`
+                : 'Waiting for first detection'}
+            </Text>
+
+            <TouchableOpacity
+              style={styles.button}
+              onPress={closeCamera}
+            >
+              <Text style={styles.buttonText}>
+                Close Camera
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      ) : (
+        <View style={styles.home}>
+          <Text style={styles.title}>
+            AI My Eye
+          </Text>
+
+          <Text style={styles.subtitle}>
+            Live offline object detection
+          </Text>
+
+          <TouchableOpacity
+            style={styles.button}
+            onPress={() => setCameraActive(true)}
+          >
+            <Text style={styles.buttonText}>
+              Start Detection
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   );
 }
@@ -178,99 +290,132 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
+    backgroundColor: '#000000',
   },
 
   center: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 24,
     backgroundColor: '#FFFFFF',
   },
 
-  cameraContainer: {
+  home: {
     flex: 1,
-    backgroundColor: '#000000',
-  },
-
-  camera: {
-    flex: 1,
-  },
-
-  preview: {
-    flex: 1,
-    width: '100%',
-  },
-
-  cameraControls: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
+    justifyContent: 'center',
     alignItems: 'center',
-    padding: 20,
-    backgroundColor: '#111111',
-  },
-
-  logo: {
-    width: 150,
-    height: 150,
+    backgroundColor: '#FFFFFF',
+    padding: 24,
   },
 
   title: {
     fontSize: 30,
     fontWeight: 'bold',
     color: '#1565C0',
-    marginTop: 20,
   },
 
   subtitle: {
     fontSize: 16,
     color: '#555555',
-    marginTop: 10,
+    marginTop: 12,
+  },
+
+  message: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#333333',
     textAlign: 'center',
   },
 
-  button: {
-    backgroundColor: '#1565C0',
-    paddingVertical: 16,
-    paddingHorizontal: 30,
+  topPanel: {
+    position: 'absolute',
+    top: 45,
+    left: 15,
+    right: 15,
+    padding: 14,
     borderRadius: 12,
-    marginTop: 30,
+    backgroundColor: 'rgba(0,0,0,0.75)',
   },
 
-  captureButton: {
-    backgroundColor: '#1565C0',
-    paddingVertical: 15,
-    paddingHorizontal: 28,
-    borderRadius: 12,
-    minWidth: 120,
-    alignItems: 'center',
-  },
-
-  secondaryButton: {
-    backgroundColor: '#444444',
-    paddingVertical: 15,
-    paddingHorizontal: 28,
-    borderRadius: 12,
-  },
-
-  buttonText: {
+  panelTitle: {
     color: '#FFFFFF',
     fontSize: 17,
     fontWeight: 'bold',
   },
 
-  message: {
-    marginTop: 12,
-    fontSize: 16,
+  panelSubtitle: {
+    color: '#BBBBBB',
+    fontSize: 13,
+    marginTop: 5,
   },
 
-  footer: {
+  bottomPanel: {
     position: 'absolute',
-    bottom: 30,
-    color: '#888888',
-    fontSize: 13,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    maxHeight: '45%',
+    backgroundColor: 'rgba(0,0,0,0.88)',
+    padding: 16,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+  },
+
+  sectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: 'bold',
+    marginBottom: 10,
+  },
+
+  detectionList: {
+    maxHeight: 140,
+  },
+
+  detectionItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#444444',
+  },
+
+  objectName: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    textTransform: 'capitalize',
+  },
+
+  confidence: {
+    color: '#81C784',
+    fontSize: 15,
+  },
+
+  emptyText: {
+    color: '#BBBBBB',
+    paddingVertical: 15,
+  },
+
+  timestamp: {
+    color: '#BBBBBB',
+    fontSize: 12,
+    marginTop: 10,
+    marginBottom: 12,
+  },
+
+  button: {
+    backgroundColor: '#1565C0',
+    paddingVertical: 15,
+    paddingHorizontal: 25,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+
+  buttonText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 16,
   },
 });
