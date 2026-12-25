@@ -7,7 +7,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  ScrollView,
+  useWindowDimensions,
 } from 'react-native';
 
 import {
@@ -42,6 +42,9 @@ export default function HomeScreen() {
     requestPermission,
   } = useCameraPermission();
 
+  const { width: screenWidth, height: screenHeight } =
+    useWindowDimensions();
+
   const [cameraActive, setCameraActive] = useState(false);
 
   const [detections, setDetections] = useState<Detection[]>([]);
@@ -56,7 +59,7 @@ export default function HomeScreen() {
     'Waiting for detection...'
   );
 
-  // Load YOLOv8n model locally.
+  // Load the offline YOLOv8n model.
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
     []
@@ -67,7 +70,7 @@ export default function HomeScreen() {
       ? model.model
       : undefined;
 
-  // VisionCamera v4 requires boxing the TFLite model.
+  // Prepare the model for VisionCamera.
   const boxedModel = useMemo(
     () =>
       actualModel != null
@@ -76,7 +79,7 @@ export default function HomeScreen() {
     [actualModel]
   );
 
-  // Resize camera frames.
+  // Camera image resize plugin.
   const { resize } = useResizePlugin();
 
   useEffect(() => {
@@ -85,7 +88,7 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
-  // Send results from the camera worklet to React Native.
+  // Send detection results to React Native.
   const updateResults = Worklets.createRunOnJS(
     (items: Detection[], message: string) => {
       setDetections(items);
@@ -93,7 +96,7 @@ export default function HomeScreen() {
     }
   );
 
-  // Live camera frame processor.
+  // YOLO live frame processor.
   const frameProcessor = useFrameProcessor(
     (frame) => {
       'worklet';
@@ -102,15 +105,13 @@ export default function HomeScreen() {
         return;
       }
 
-      // Run inference at 2 FPS to reduce phone workload.
       runAtTargetFps(2, () => {
         'worklet';
 
         try {
-          // Recover the TFLite model inside the worklet.
           const tflite = boxedModel.unbox();
 
-          // Convert camera image to 320x320 RGB float32.
+          // Resize frame to 320 x 320 RGB float32.
           const resized = resize(frame, {
             scale: {
               width: MODEL_SIZE,
@@ -120,7 +121,7 @@ export default function HomeScreen() {
             dataType: 'float32',
           });
 
-          // Convert HWC RGB data into NCHW format.
+          // Convert RGB HWC to NCHW.
           const chw = new Float32Array(
             3 * PIXEL_COUNT
           );
@@ -137,12 +138,15 @@ export default function HomeScreen() {
               resized[sourceIndex + 2];
           }
 
-          // Run offline TensorFlow Lite inference.
+          // Run offline inference.
           const outputs = tflite.runSync([
             chw.buffer,
           ]);
 
-          if (outputs.length === 0 || outputs[0] == null) {
+          if (
+            outputs.length === 0 ||
+            outputs[0] == null
+          ) {
             updateResults(
               [],
               'Model returned no output.'
@@ -150,14 +154,14 @@ export default function HomeScreen() {
             return;
           }
 
-          // Decode YOLOv8 output.
+          // Decode YOLO predictions.
           const results = decodeYoloV8(
             outputs[0]
           );
 
           updateResults(
             results,
-            `Detection running. ${results.length} objects found.`
+            `Detection active: ${results.length} objects found.`
           );
 
         } catch (error) {
@@ -174,7 +178,7 @@ export default function HomeScreen() {
   const startCamera = () => {
     setCameraError('');
     setDetections([]);
-    setInferenceStatus('Starting object detection...');
+    setInferenceStatus('Starting detection...');
     setCameraStatus('Starting camera...');
     setCameraActive(true);
   };
@@ -251,6 +255,7 @@ export default function HomeScreen() {
     <View style={styles.container}>
       {cameraActive ? (
         <>
+          {/* Live camera preview */}
           <Camera
             style={StyleSheet.absoluteFill}
             device={device}
@@ -274,9 +279,38 @@ export default function HomeScreen() {
             }}
           />
 
+          {/* Object bounding boxes and labels */}
+          <View
+            pointerEvents="none"
+            style={StyleSheet.absoluteFill}
+          >
+            {detections.map((item, index) => (
+              <View
+                key={`${item.classId}-${index}`}
+                style={[
+                  styles.detectionBox,
+                  {
+                    left: item.x * screenWidth,
+                    top: item.y * screenHeight,
+                    width: item.width * screenWidth,
+                    height: item.height * screenHeight,
+                  },
+                ]}
+              >
+                <View style={styles.boxLabel}>
+                  <Text style={styles.boxLabelText}>
+                    {item.label} {' '}
+                    {(item.confidence * 100).toFixed(0)}%
+                  </Text>
+                </View>
+              </View>
+            ))}
+          </View>
+
+          {/* Top information panel */}
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
-              AI MY EYE - LIVE DETECTION
+              AI MY EYE
             </Text>
 
             <Text style={styles.panelSubtitle}>
@@ -284,7 +318,7 @@ export default function HomeScreen() {
             </Text>
 
             <Text style={styles.panelSubtitle}>
-              AI: {inferenceStatus}
+              {inferenceStatus}
             </Text>
 
             {cameraError ? (
@@ -294,35 +328,17 @@ export default function HomeScreen() {
             ) : null}
           </View>
 
+          {/* Bottom control panel */}
           <View style={styles.bottomPanel}>
             <Text style={styles.sectionTitle}>
-              Detected Objects ({detections.length})
+              LIVE OBJECT DETECTION
             </Text>
 
-            <ScrollView
-              style={styles.detectionScroll}
-            >
-              {detections.length === 0 ? (
-                <Text style={styles.emptyText}>
-                  Looking for objects...
-                </Text>
-              ) : (
-                detections.map((item, index) => (
-                  <View
-                    key={`${item.classId}-${index}`}
-                    style={styles.detectionItem}
-                  >
-                    <Text style={styles.objectName}>
-                      {item.label}
-                    </Text>
-
-                    <Text style={styles.confidence}>
-                      Confidence: {(item.confidence * 100).toFixed(1)}%
-                    </Text>
-                  </View>
-                ))
-              )}
-            </ScrollView>
+            <Text style={styles.emptyText}>
+              {detections.length > 0
+                ? `${detections.length} objects detected. Green boxes show their locations.`
+                : 'Looking for objects...'}
+            </Text>
 
             <TouchableOpacity
               style={styles.button}
@@ -419,11 +435,12 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 12,
     backgroundColor: 'rgba(0,0,0,0.85)',
+    zIndex: 10,
   },
 
   panelTitle: {
     color: '#FFFFFF',
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: 'bold',
   },
 
@@ -439,51 +456,54 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
 
+  // Green bounding rectangle.
+  detectionBox: {
+    position: 'absolute',
+    borderWidth: 3,
+    borderColor: '#00FF00',
+    borderRadius: 3,
+    zIndex: 5,
+  },
+
+  // Object name and confidence label.
+  boxLabel: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    backgroundColor: '#00AA00',
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 3,
+  },
+
+  boxLabelText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+
   bottomPanel: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    maxHeight: '45%',
     backgroundColor: 'rgba(0,0,0,0.90)',
     padding: 16,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
+    zIndex: 10,
   },
 
   sectionTitle: {
     color: '#FFFFFF',
     fontSize: 17,
     fontWeight: 'bold',
-    marginBottom: 10,
-  },
-
-  detectionScroll: {
-    maxHeight: 180,
-  },
-
-  detectionItem: {
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#444444',
-  },
-
-  objectName: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-    textTransform: 'capitalize',
-  },
-
-  confidence: {
-    color: '#BBBBBB',
-    fontSize: 12,
-    marginTop: 3,
   },
 
   emptyText: {
     color: '#BBBBBB',
-    paddingVertical: 15,
+    paddingVertical: 12,
   },
 
   button: {
