@@ -7,7 +7,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  useWindowDimensions,
+  ScrollView,
 } from 'react-native';
 
 import {
@@ -19,11 +19,8 @@ import {
 } from 'react-native-vision-camera';
 
 import { useTensorflowModel } from 'react-native-fast-tflite';
-
 import { NitroModules } from 'react-native-nitro-modules';
-
 import { useResizePlugin } from 'vision-camera-resize-plugin';
-
 import { Worklets } from 'react-native-worklets-core';
 
 import {
@@ -34,13 +31,12 @@ import {
 const MODEL_SIZE = 320;
 const PIXEL_COUNT = MODEL_SIZE * MODEL_SIZE;
 
-export default function HomeScreen() {
-  // Screen dimensions for bounding boxes.
-  const {
-    width: screenWidth,
-    height: screenHeight,
-  } = useWindowDimensions();
+type FrameSize = {
+  width: number;
+  height: number;
+};
 
+export default function HomeScreen() {
   const device = useCameraDevice('back');
 
   const {
@@ -49,7 +45,6 @@ export default function HomeScreen() {
   } = useCameraPermission();
 
   const [cameraActive, setCameraActive] = useState(false);
-
   const [detections, setDetections] = useState<Detection[]>([]);
 
   const [cameraStatus, setCameraStatus] = useState(
@@ -62,7 +57,16 @@ export default function HomeScreen() {
     'Waiting for detection...'
   );
 
-  // Load offline YOLOv8n model.
+  const [previewSize, setPreviewSize] = useState<FrameSize>({
+    width: 0,
+    height: 0,
+  });
+
+  const [frameSize, setFrameSize] = useState<FrameSize>({
+    width: 0,
+    height: 0,
+  });
+
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
     []
@@ -73,7 +77,6 @@ export default function HomeScreen() {
       ? model.model
       : undefined;
 
-  // Prepare model for VisionCamera.
   const boxedModel = useMemo(
     () =>
       actualModel != null
@@ -90,15 +93,21 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
-  // Transfer detection results to React Native.
+  // Send detections and original frame dimensions to React Native.
   const updateResults = Worklets.createRunOnJS(
-    (items: Detection[], message: string) => {
+    (
+      items: Detection[],
+      message: string,
+      width: number,
+      height: number
+    ) => {
       setDetections(items);
       setInferenceStatus(message);
+      setFrameSize({ width, height });
     }
   );
 
-  // Live YOLO frame processor.
+  // YOLO frame processor.
   const frameProcessor = useFrameProcessor(
     (frame) => {
       'worklet';
@@ -113,7 +122,6 @@ export default function HomeScreen() {
         try {
           const tflite = boxedModel.unbox();
 
-          // Resize frame to 320x320 RGB float32.
           const resized = resize(frame, {
             scale: {
               width: MODEL_SIZE,
@@ -123,7 +131,7 @@ export default function HomeScreen() {
             dataType: 'float32',
           });
 
-          // Convert RGB HWC to NCHW.
+          // Convert RGB HWC into NCHW.
           const chw = new Float32Array(
             3 * PIXEL_COUNT
           );
@@ -140,7 +148,6 @@ export default function HomeScreen() {
               resized[sourceIndex + 2];
           }
 
-          // Run offline TFLite inference.
           const outputs = tflite.runSync([
             chw.buffer,
           ]);
@@ -151,31 +158,87 @@ export default function HomeScreen() {
           ) {
             updateResults(
               [],
-              'Model returned no output.'
+              'Model returned no output.',
+              frame.width,
+              frame.height
             );
             return;
           }
 
-          // Decode YOLO predictions.
           const results = decodeYoloV8(
             outputs[0]
           );
 
           updateResults(
             results,
-            `Detection active: ${results.length} objects found.`
+            `Detection active: ${results.length} objects found.`,
+            frame.width,
+            frame.height
           );
 
         } catch (error) {
           updateResults(
             [],
-            `Inference error: ${String(error)}`
+            `Inference error: ${String(error)}`,
+            frame.width,
+            frame.height
           );
         }
       });
     },
     [boxedModel, resize, updateResults]
   );
+
+  // Map model boxes from the square center-cropped image
+  // onto the camera preview using center-crop/cover geometry.
+  const getBoxStyle = (item: Detection) => {
+    const viewW = previewSize.width;
+    const viewH = previewSize.height;
+    const sourceW = frameSize.width;
+    const sourceH = frameSize.height;
+
+    if (
+      viewW <= 0 ||
+      viewH <= 0 ||
+      sourceW <= 0 ||
+      sourceH <= 0
+    ) {
+      return {
+        left: item.x * viewW,
+        top: item.y * viewH,
+        width: item.width * viewW,
+        height: item.height * viewH,
+      };
+    }
+
+    // Resize plugin center-crops the source to a square.
+    const cropSize = Math.min(sourceW, sourceH);
+
+    const cropLeft = (sourceW - cropSize) / 2;
+    const cropTop = (sourceH - cropSize) / 2;
+
+    // Camera preview uses a cover-style center crop.
+    const scale = Math.max(
+      viewW / sourceW,
+      viewH / sourceH
+    );
+
+    const offsetX = (sourceW * scale - viewW) / 2;
+    const offsetY = (sourceH * scale - viewH) / 2;
+
+    return {
+      left:
+        (cropLeft + item.x * cropSize) * scale -
+        offsetX,
+
+      top:
+        (cropTop + item.y * cropSize) * scale -
+        offsetY,
+
+      width: item.width * cropSize * scale,
+      height: item.height * cropSize * scale,
+    };
+  };
 
   const startCamera = () => {
     setCameraError('');
@@ -196,9 +259,7 @@ export default function HomeScreen() {
   if (!hasPermission) {
     return (
       <View style={styles.center}>
-        <Text style={styles.title}>
-          AI My Eye
-        </Text>
+        <Text style={styles.title}>AI My Eye</Text>
 
         <Text style={styles.message}>
           Camera permission is required.
@@ -256,15 +317,21 @@ export default function HomeScreen() {
   }
 
   return (
-    <View style={styles.container}>
+    <View
+      style={styles.container}
+      onLayout={(event) => {
+        const { width, height } = event.nativeEvent.layout;
+        setPreviewSize({ width, height });
+      }}
+    >
       {cameraActive ? (
         <>
-          {/* Camera preview */}
           <Camera
             style={StyleSheet.absoluteFill}
             device={device}
             isActive={cameraActive}
             pixelFormat="yuv"
+            androidPreviewViewType="texture-view"
             frameProcessor={frameProcessor}
             onInitialized={() => {
               setCameraStatus('Camera initialized');
@@ -283,7 +350,7 @@ export default function HomeScreen() {
             }}
           />
 
-          {/* Bounding boxes and object labels */}
+          {/* Object bounding boxes and labels */}
           <View
             pointerEvents="none"
             style={StyleSheet.absoluteFill}
@@ -293,12 +360,7 @@ export default function HomeScreen() {
                 key={`${item.classId}-${index}`}
                 style={[
                   styles.detectionBox,
-                  {
-                    left: item.x * screenWidth,
-                    top: item.y * screenHeight,
-                    width: item.width * screenWidth,
-                    height: item.height * screenHeight,
-                  },
+                  getBoxStyle(item),
                 ]}
               >
                 <View style={styles.boxLabel}>
@@ -311,7 +373,7 @@ export default function HomeScreen() {
             ))}
           </View>
 
-          {/* Top status panel */}
+          {/* Camera status */}
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
               AI MY EYE
@@ -332,17 +394,47 @@ export default function HomeScreen() {
             ) : null}
           </View>
 
-          {/* Bottom controls */}
+          {/* Detection names and scores */}
           <View style={styles.bottomPanel}>
             <Text style={styles.sectionTitle}>
               LIVE OBJECT DETECTION
             </Text>
 
-            <Text style={styles.emptyText}>
-              {detections.length > 0
-                ? `${detections.length} objects detected.`
-                : 'Looking for objects...'}
+            <Text style={styles.countText}>
+              {detections.length} objects detected
             </Text>
+
+            <ScrollView
+              style={styles.detectionList}
+              contentContainerStyle={styles.detectionListContent}
+            >
+              {detections.length === 0 ? (
+                <Text style={styles.emptyText}>
+                  Looking for objects...
+                </Text>
+              ) : (
+                detections.map((item, index) => (
+                  <View
+                    key={`${item.classId}-${index}`}
+                    style={styles.detectionItem}
+                  >
+                    <View style={styles.objectDetails}>
+                      <Text style={styles.objectName}>
+                        {item.label}
+                      </Text>
+
+                      <Text style={styles.confidence}>
+                        Confidence: {(item.confidence * 100).toFixed(1)}%
+                      </Text>
+                    </View>
+
+                    <Text style={styles.objectNumber}>
+                      #{index + 1}
+                    </Text>
+                  </View>
+                ))
+              )}
+            </ScrollView>
 
             <TouchableOpacity
               style={styles.button}
@@ -433,7 +525,7 @@ const styles = StyleSheet.create({
 
   topPanel: {
     position: 'absolute',
-    top: 45,
+    top: 12,
     left: 15,
     right: 15,
     padding: 14,
@@ -463,10 +555,10 @@ const styles = StyleSheet.create({
 
   detectionBox: {
     position: 'absolute',
-    borderWidth: 4,
+    borderWidth: 3,
     borderColor: '#00FF00',
-    backgroundColor: 'rgba(0,255,0,0.06)',
-    borderRadius: 2,
+    backgroundColor: 'rgba(0,255,0,0.04)',
+    borderRadius: 3,
     zIndex: 20,
     elevation: 20,
     overflow: 'visible',
@@ -475,20 +567,17 @@ const styles = StyleSheet.create({
   boxLabel: {
     position: 'absolute',
     bottom: '100%',
-    left: -4,
-    backgroundColor: '#00CC00',
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderTopLeftRadius: 5,
-    borderTopRightRadius: 5,
-    minWidth: 75,
-    zIndex: 21,
-    elevation: 21,
+    left: -3,
+    backgroundColor: '#00AA00',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 4,
+    minWidth: 65,
   },
 
   boxLabelText: {
     color: '#FFFFFF',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: 'bold',
     textTransform: 'capitalize',
   },
@@ -498,7 +587,8 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: 'rgba(0,0,0,0.90)',
+    maxHeight: '45%',
+    backgroundColor: 'rgba(0,0,0,0.92)',
     padding: 16,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
@@ -509,6 +599,54 @@ const styles = StyleSheet.create({
   sectionTitle: {
     color: '#FFFFFF',
     fontSize: 17,
+    fontWeight: 'bold',
+  },
+
+  countText: {
+    color: '#BBBBBB',
+    fontSize: 14,
+    marginTop: 8,
+  },
+
+  detectionList: {
+    flexGrow: 0,
+    maxHeight: 160,
+    marginTop: 8,
+  },
+
+  detectionListContent: {
+    paddingBottom: 5,
+  },
+
+  detectionItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#444444',
+  },
+
+  objectDetails: {
+    flex: 1,
+  },
+
+  objectName: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+
+  confidence: {
+    color: '#BBBBBB',
+    fontSize: 12,
+    marginTop: 3,
+  },
+
+  objectNumber: {
+    color: '#00FF00',
+    fontSize: 14,
     fontWeight: 'bold',
   },
 
@@ -523,7 +661,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 25,
     borderRadius: 12,
     alignItems: 'center',
-    marginTop: 16,
+    marginTop: 12,
   },
 
   buttonText: {
