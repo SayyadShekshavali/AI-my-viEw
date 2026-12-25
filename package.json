@@ -9,8 +9,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "typecheck": "tsc --noEmit",
-     "postinstall": "patch-package"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "expo": "~54.0.0",
@@ -23,8 +22,7 @@
     "react-native-worklets-core": "1.6.3",
     "react-native-fast-tflite": "3.0.1",
     "react-native-nitro-modules": "0.37.2",
-    "vision-camera-resize-plugin": "3.2.0",
-    "patch-package": "^8.0.1"
+    "vision-camera-resize-plugin": "3.2.0"
   },
   "devDependencies": {
     "@types/react": "~19.1.10",
