@@ -20,7 +20,7 @@
     "react-native": "0.81.5",
     "react-native-vision-camera": "4.7.2",
     "react-native-worklets-core": "1.6.3",
-    "react-native-fast-tflite": "github:margelo/react-native-fast-tflite#81a94f6",
+    "react-native-fast-tflite": "3.0.1",
     "react-native-nitro-modules": "0.37.2",
     "vision-camera-resize-plugin": "3.2.0"
   },
