@@ -30,14 +30,16 @@ import {
 const MODEL_SIZE = 320;
 const PIXEL_COUNT = MODEL_SIZE * MODEL_SIZE;
 
+type FrameOrientation =
+  | 'portrait'
+  | 'portrait-upside-down'
+  | 'landscape-left'
+  | 'landscape-right';
+
 type FrameInfo = {
   width: number;
   height: number;
-  orientation:
-    | 'portrait'
-    | 'portrait-upside-down'
-    | 'landscape-left'
-    | 'landscape-right';
+  orientation: FrameOrientation;
 };
 
 export default function HomeScreen() {
@@ -63,7 +65,7 @@ export default function HomeScreen() {
     height: 0,
   });
 
-  const [cameraError, setCameraError] = useState('');
+  const [processorError, setProcessorError] = useState('');
 
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
@@ -91,22 +93,28 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
+  // Send results from the frame processor to the screen.
   const updateResults = Worklets.createRunOnJS(
     (
       items: Detection[],
       width: number,
       height: number,
-      orientation: FrameInfo['orientation']
+      orientation: FrameOrientation,
+      error: string
     ) => {
       setDetections(items);
+
       setFrameInfo({
         width,
         height,
         orientation,
       });
+
+      setProcessorError(error);
     }
   );
 
+  // Live YOLO object detection.
   const frameProcessor = useFrameProcessor(
     (frame) => {
       'worklet';
@@ -130,6 +138,7 @@ export default function HomeScreen() {
             dataType: 'float32',
           });
 
+          // Convert RGB HWC to NCHW.
           const chw = new Float32Array(
             3 * PIXEL_COUNT
           );
@@ -158,7 +167,8 @@ export default function HomeScreen() {
               [],
               frame.width,
               frame.height,
-              frame.orientation
+              frame.orientation,
+              'The AI model returned no output.'
             );
             return;
           }
@@ -171,7 +181,8 @@ export default function HomeScreen() {
             results,
             frame.width,
             frame.height,
-            frame.orientation
+            frame.orientation,
+            ''
           );
 
         } catch (error) {
@@ -179,7 +190,8 @@ export default function HomeScreen() {
             [],
             frame.width,
             frame.height,
-            frame.orientation
+            frame.orientation,
+            String(error)
           );
         }
       });
@@ -187,7 +199,8 @@ export default function HomeScreen() {
     [boxedModel, resize, updateResults]
   );
 
-  // Convert model coordinates into portrait preview coordinates.
+  // Map each YOLO box from the square resized image
+  // to the portrait camera preview.
   const getBoxStyle = (item: Detection) => {
     const W = frameInfo.width;
     const H = frameInfo.height;
@@ -195,28 +208,27 @@ export default function HomeScreen() {
     const viewW = previewSize.width;
     const viewH = previewSize.height;
 
-    if (!W || !H || !viewW || !viewH) {
-      return {
-        left: 0,
-        top: 0,
-        width: 0,
-        height: 0,
-      };
+    if (W <= 0 || H <= 0 || viewW <= 0 || viewH <= 0) {
+      return null;
     }
 
-    // The resize plugin center-crops the frame to a square.
+    // Resize plugin uses a centered square crop.
     const cropSize = Math.min(W, H);
 
     const cropLeft = (W - cropSize) / 2;
     const cropTop = (H - cropSize) / 2;
 
-    // Convert normalized YOLO coordinates to frame coordinates.
+    // Convert normalized model coordinates to frame pixels.
     const x1 = cropLeft + item.x * cropSize;
     const y1 = cropTop + item.y * cropSize;
-    const x2 = x1 + item.width * cropSize;
-    const y2 = y1 + item.height * cropSize;
 
-    // Rotate all four corners into portrait orientation.
+    const x2 =
+      cropLeft + (item.x + item.width) * cropSize;
+
+    const y2 =
+      cropTop + (item.y + item.height) * cropSize;
+
+    // Convert frame coordinates to upright coordinates.
     const rotatePoint = (x: number, y: number) => {
       switch (frameInfo.orientation) {
         case 'landscape-right':
@@ -240,12 +252,12 @@ export default function HomeScreen() {
       rotatePoint(x2, y2),
     ];
 
-    const xs = points.map((point) => point.x);
-    const ys = points.map((point) => point.y);
+    const xs = points.map(point => point.x);
+    const ys = points.map(point => point.y);
 
     const left = Math.min(...xs);
-    const top = Math.min(...ys);
     const right = Math.max(...xs);
+    const top = Math.min(...ys);
     const bottom = Math.max(...ys);
 
     const rotated =
@@ -255,38 +267,56 @@ export default function HomeScreen() {
     const sourceW = rotated ? H : W;
     const sourceH = rotated ? W : H;
 
-    // Match the camera preview's center-crop / cover scaling.
+    // Camera preview uses cover scaling.
     const scale = Math.max(
       viewW / sourceW,
       viewH / sourceH
     );
 
-    const offsetX = (sourceW * scale - viewW) / 2;
-    const offsetY = (sourceH * scale - viewH) / 2;
+    const offsetX =
+      (sourceW * scale - viewW) / 2;
 
-    const boxLeft = left * scale - offsetX;
-    const boxTop = top * scale - offsetY;
-    const boxWidth = (right - left) * scale;
-    const boxHeight = (bottom - top) * scale;
+    const offsetY =
+      (sourceH * scale - viewH) / 2;
+
+    const rawLeft = left * scale - offsetX;
+    const rawTop = top * scale - offsetY;
+
+    const rawRight = right * scale - offsetX;
+    const rawBottom = bottom * scale - offsetY;
+
+    // Clip the rectangle to the visible preview.
+    const clippedLeft = Math.max(0, rawLeft);
+    const clippedTop = Math.max(0, rawTop);
+
+    const clippedRight = Math.min(viewW, rawRight);
+    const clippedBottom = Math.min(viewH, rawBottom);
+
+    if (
+      clippedRight <= clippedLeft ||
+      clippedBottom <= clippedTop
+    ) {
+      return null;
+    }
 
     return {
-      left: boxLeft,
-      top: boxTop,
-      width: boxWidth,
-      height: boxHeight,
+      left: clippedLeft,
+      top: clippedTop,
+      width: clippedRight - clippedLeft,
+      height: clippedBottom - clippedTop,
     };
   };
 
   const startCamera = () => {
-    setCameraError('');
     setDetections([]);
+    setProcessorError('');
     setCameraActive(true);
   };
 
-  const closeCamera = () => {
+  const stopCamera = () => {
     setCameraActive(false);
     setDetections([]);
-    setCameraError('');
+    setProcessorError('');
   };
 
   if (!hasPermission) {
@@ -366,16 +396,17 @@ export default function HomeScreen() {
             device={device}
             isActive={cameraActive}
             pixelFormat="yuv"
+            resizeMode="cover"
             androidPreviewViewType="texture-view"
             frameProcessor={frameProcessor}
             onError={(error) => {
-              setCameraError(
+              setProcessorError(
                 `${error.code}: ${error.message}`
               );
             }}
           />
 
-          {/* Draw only object boxes and labels. */}
+          {/* Object boxes and labels */}
           <View
             pointerEvents="none"
             style={StyleSheet.absoluteFill}
@@ -383,14 +414,7 @@ export default function HomeScreen() {
             {detections.map((item, index) => {
               const box = getBoxStyle(item);
 
-              if (
-                box.width <= 1 ||
-                box.height <= 1 ||
-                box.left + box.width < 0 ||
-                box.top + box.height < 0 ||
-                box.left > previewSize.width ||
-                box.top > previewSize.height
-              ) {
+              if (box == null) {
                 return null;
               }
 
@@ -402,14 +426,7 @@ export default function HomeScreen() {
                     box,
                   ]}
                 >
-                  <View
-                    style={[
-                      styles.boxLabel,
-                      {
-                        top: box.top < 30 ? 0 : -29,
-                      },
-                    ]}
-                  >
+                  <View style={styles.boxLabel}>
                     <Text style={styles.boxLabelText}>
                       {item.label}{' '}
                       {(item.confidence * 100).toFixed(0)}%
@@ -420,20 +437,21 @@ export default function HomeScreen() {
             })}
           </View>
 
-          {/* Small stop button, no bottom panel. */}
+          {/* Stop button */}
           <TouchableOpacity
             style={styles.stopButton}
-            onPress={closeCamera}
+            onPress={stopCamera}
           >
             <Text style={styles.stopButtonText}>
               STOP
             </Text>
           </TouchableOpacity>
 
-          {cameraError ? (
+          {/* Only show an error if processing fails. */}
+          {processorError !== '' ? (
             <View style={styles.errorPanel}>
               <Text style={styles.errorText}>
-                {cameraError}
+                {processorError}
               </Text>
             </View>
           ) : null}
@@ -445,11 +463,7 @@ export default function HomeScreen() {
           </Text>
 
           <Text style={styles.subtitle}>
-            Offline YOLOv8n Object Detection
-          </Text>
-
-          <Text style={styles.success}>
-            AI model loaded successfully
+            Offline Object Detection
           </Text>
 
           <TouchableOpacity
@@ -498,14 +512,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#555555',
     marginTop: 12,
-    textAlign: 'center',
-  },
-
-  success: {
-    color: '#16803C',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginTop: 20,
   },
 
   message: {
@@ -515,12 +521,27 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
+  button: {
+    backgroundColor: '#1565C0',
+    paddingVertical: 15,
+    paddingHorizontal: 25,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 20,
+  },
+
+  buttonText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 16,
+  },
+
   detectionBox: {
     position: 'absolute',
     borderWidth: 3,
     borderColor: '#00FF00',
-    backgroundColor: 'rgba(0,255,0,0.04)',
     borderRadius: 3,
+    backgroundColor: 'rgba(0,255,0,0.04)',
     zIndex: 20,
     elevation: 20,
     overflow: 'visible',
@@ -528,12 +549,12 @@ const styles = StyleSheet.create({
 
   boxLabel: {
     position: 'absolute',
+    bottom: '100%',
     left: -3,
-    backgroundColor: '#00AA00',
+    backgroundColor: '#00A000',
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 4,
-    minWidth: 65,
   },
 
   boxLabelText: {
@@ -569,25 +590,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#990000',
     padding: 10,
     borderRadius: 8,
+    zIndex: 40,
+    elevation: 40,
   },
 
   errorText: {
     color: '#FFFFFF',
     fontSize: 12,
-  },
-
-  button: {
-    backgroundColor: '#1565C0',
-    paddingVertical: 15,
-    paddingHorizontal: 25,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 20,
-  },
-
-  buttonText: {
-    color: '#FFFFFF',
-    fontWeight: 'bold',
-    fontSize: 16,
   },
 });
