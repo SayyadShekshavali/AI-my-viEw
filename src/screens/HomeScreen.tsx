@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 import {
   View,
@@ -14,9 +14,25 @@ import {
   Camera,
   useCameraDevice,
   useCameraPermission,
+  useFrameProcessor,
+  runAtTargetFps,
 } from 'react-native-vision-camera';
 
 import { useTensorflowModel } from 'react-native-fast-tflite';
+
+import { NitroModules } from 'react-native-nitro-modules';
+
+import { useResizePlugin } from 'vision-camera-resize-plugin';
+
+import { Worklets } from 'react-native-worklets-core';
+
+import {
+  Detection,
+  decodeYoloV8,
+} from '../services/yolo';
+
+const MODEL_SIZE = 320;
+const PIXEL_COUNT = MODEL_SIZE * MODEL_SIZE;
 
 export default function HomeScreen() {
   const device = useCameraDevice('back');
@@ -28,16 +44,40 @@ export default function HomeScreen() {
 
   const [cameraActive, setCameraActive] = useState(false);
 
+  const [detections, setDetections] = useState<Detection[]>([]);
+
   const [cameraStatus, setCameraStatus] = useState(
     'Waiting for camera...'
   );
 
   const [cameraError, setCameraError] = useState('');
 
+  const [inferenceStatus, setInferenceStatus] = useState(
+    'Waiting for detection...'
+  );
+
+  // Load YOLOv8n model locally.
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
     []
   );
+
+  const actualModel =
+    model.state === 'loaded'
+      ? model.model
+      : undefined;
+
+  // VisionCamera v4 requires boxing the TFLite model.
+  const boxedModel = useMemo(
+    () =>
+      actualModel != null
+        ? NitroModules.box(actualModel)
+        : undefined,
+    [actualModel]
+  );
+
+  // Resize camera frames.
+  const { resize } = useResizePlugin();
 
   useEffect(() => {
     if (!hasPermission) {
@@ -45,32 +85,105 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
-  const modelInfo =
-    model.state === 'loaded'
-      ? {
-          inputs: model.model.inputs.map((tensor) => ({
-            name: tensor.name,
-            shape: tensor.shape,
-            dataType: tensor.dataType,
-          })),
+  // Send results from the camera worklet to React Native.
+  const updateResults = Worklets.createRunOnJS(
+    (items: Detection[], message: string) => {
+      setDetections(items);
+      setInferenceStatus(message);
+    }
+  );
 
-          outputs: model.model.outputs.map((tensor) => ({
-            name: tensor.name,
-            shape: tensor.shape,
-            dataType: tensor.dataType,
-          })),
+  // Live camera frame processor.
+  const frameProcessor = useFrameProcessor(
+    (frame) => {
+      'worklet';
+
+      if (boxedModel == null) {
+        return;
+      }
+
+      // Run inference at 2 FPS to reduce phone workload.
+      runAtTargetFps(2, () => {
+        'worklet';
+
+        try {
+          // Recover the TFLite model inside the worklet.
+          const tflite = boxedModel.unbox();
+
+          // Convert camera image to 320x320 RGB float32.
+          const resized = resize(frame, {
+            scale: {
+              width: MODEL_SIZE,
+              height: MODEL_SIZE,
+            },
+            pixelFormat: 'rgb',
+            dataType: 'float32',
+          });
+
+          // Convert HWC RGB data into NCHW format.
+          const chw = new Float32Array(
+            3 * PIXEL_COUNT
+          );
+
+          for (let i = 0; i < PIXEL_COUNT; i++) {
+            const sourceIndex = i * 3;
+
+            chw[i] = resized[sourceIndex];
+
+            chw[PIXEL_COUNT + i] =
+              resized[sourceIndex + 1];
+
+            chw[2 * PIXEL_COUNT + i] =
+              resized[sourceIndex + 2];
+          }
+
+          // Run offline TensorFlow Lite inference.
+          const outputs = tflite.runSync([
+            chw.buffer,
+          ]);
+
+          if (outputs.length === 0 || outputs[0] == null) {
+            updateResults(
+              [],
+              'Model returned no output.'
+            );
+            return;
+          }
+
+          // Decode YOLOv8 output.
+          const results = decodeYoloV8(
+            outputs[0]
+          );
+
+          updateResults(
+            results,
+            `Detection running. ${results.length} objects found.`
+          );
+
+        } catch (error) {
+          updateResults(
+            [],
+            `Inference error: ${String(error)}`
+          );
         }
-      : null;
+      });
+    },
+    [boxedModel, resize, updateResults]
+  );
 
   const startCamera = () => {
     setCameraError('');
+    setDetections([]);
+    setInferenceStatus('Starting object detection...');
     setCameraStatus('Starting camera...');
     setCameraActive(true);
   };
 
   const closeCamera = () => {
     setCameraActive(false);
+    setDetections([]);
     setCameraStatus('Camera stopped');
+    setInferenceStatus('Detection stopped');
     setCameraError('');
   };
 
@@ -142,6 +255,8 @@ export default function HomeScreen() {
             style={StyleSheet.absoluteFill}
             device={device}
             isActive={cameraActive}
+            pixelFormat="yuv"
+            frameProcessor={frameProcessor}
             onInitialized={() => {
               setCameraStatus('Camera initialized');
             }}
@@ -161,11 +276,15 @@ export default function HomeScreen() {
 
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
-              YOLO MODEL DIAGNOSTICS
+              AI MY EYE - LIVE DETECTION
             </Text>
 
             <Text style={styles.panelSubtitle}>
               Camera: {cameraStatus}
+            </Text>
+
+            <Text style={styles.panelSubtitle}>
+              AI: {inferenceStatus}
             </Text>
 
             {cameraError ? (
@@ -173,25 +292,36 @@ export default function HomeScreen() {
                 {cameraError}
               </Text>
             ) : null}
-
-            <Text style={styles.panelSubtitle}>
-              Model loaded successfully.
-            </Text>
-
-            <Text style={styles.panelSubtitle}>
-              Live object detection is not enabled yet.
-            </Text>
           </View>
 
           <View style={styles.bottomPanel}>
             <Text style={styles.sectionTitle}>
-              Model Input Information
+              Detected Objects ({detections.length})
             </Text>
 
-            <ScrollView style={styles.infoScroll}>
-              <Text style={styles.infoText}>
-                {JSON.stringify(modelInfo, null, 2)}
-              </Text>
+            <ScrollView
+              style={styles.detectionScroll}
+            >
+              {detections.length === 0 ? (
+                <Text style={styles.emptyText}>
+                  Looking for objects...
+                </Text>
+              ) : (
+                detections.map((item, index) => (
+                  <View
+                    key={`${item.classId}-${index}`}
+                    style={styles.detectionItem}
+                  >
+                    <Text style={styles.objectName}>
+                      {item.label}
+                    </Text>
+
+                    <Text style={styles.confidence}>
+                      Confidence: {(item.confidence * 100).toFixed(1)}%
+                    </Text>
+                  </View>
+                ))
+              )}
             </ScrollView>
 
             <TouchableOpacity
@@ -199,27 +329,23 @@ export default function HomeScreen() {
               onPress={closeCamera}
             >
               <Text style={styles.buttonText}>
-                Close Camera
+                Stop Detection
               </Text>
             </TouchableOpacity>
           </View>
         </>
       ) : (
-        <ScrollView contentContainerStyle={styles.home}>
+        <View style={styles.home}>
           <Text style={styles.title}>
             AI My Eye
           </Text>
 
           <Text style={styles.subtitle}>
-            Offline YOLOv8n model
+            Offline YOLOv8n Object Detection
           </Text>
 
           <Text style={styles.success}>
-            Model loaded successfully
-          </Text>
-
-          <Text style={styles.infoText}>
-            {JSON.stringify(modelInfo, null, 2)}
+            AI model loaded successfully
           </Text>
 
           <TouchableOpacity
@@ -227,10 +353,10 @@ export default function HomeScreen() {
             onPress={startCamera}
           >
             <Text style={styles.buttonText}>
-              Start Camera Test
+              Start Object Detection
             </Text>
           </TouchableOpacity>
-        </ScrollView>
+        </View>
       )}
     </View>
   );
@@ -251,7 +377,7 @@ const styles = StyleSheet.create({
   },
 
   home: {
-    flexGrow: 1,
+    flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
@@ -268,6 +394,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#555555',
     marginTop: 12,
+    textAlign: 'center',
   },
 
   success: {
@@ -301,7 +428,7 @@ const styles = StyleSheet.create({
   },
 
   panelSubtitle: {
-    color: '#BBBBBB',
+    color: '#DDDDDD',
     fontSize: 13,
     marginTop: 7,
   },
@@ -317,7 +444,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    height: '55%',
+    maxHeight: '45%',
     backgroundColor: 'rgba(0,0,0,0.90)',
     padding: 16,
     borderTopLeftRadius: 20,
@@ -331,14 +458,32 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
 
-  infoScroll: {
-    flex: 1,
+  detectionScroll: {
+    maxHeight: 180,
   },
 
-  infoText: {
-    color: '#333333',
+  detectionItem: {
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#444444',
+  },
+
+  objectName: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+
+  confidence: {
+    color: '#BBBBBB',
     fontSize: 12,
-    marginTop: 16,
+    marginTop: 3,
+  },
+
+  emptyText: {
+    color: '#BBBBBB',
+    paddingVertical: 15,
   },
 
   button: {
