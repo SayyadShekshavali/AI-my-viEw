@@ -203,7 +203,6 @@ export default function HomeScreen() {
             isActive={true}
             pixelFormat="yuv"
             fps={10}
-            frameProcessor={frameProcessor}
           />
 
           <View style={styles.topPanel}>
