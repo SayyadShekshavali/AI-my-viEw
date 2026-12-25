@@ -1,5 +1,5 @@
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 import {
   View,
@@ -14,24 +14,13 @@ import {
   Camera,
   useCameraDevice,
   useCameraPermission,
-  useFrameProcessor,
 } from 'react-native-vision-camera';
 
-import {
-  useTensorflowModel,
-} from 'react-native-fast-tflite';
-
-import { NitroModules } from 'react-native-nitro-modules';
-import { Worklets } from 'react-native-worklets-core';
-import { useResizePlugin } from 'vision-camera-resize-plugin';
+import { useTensorflowModel } from 'react-native-fast-tflite';
 
 import {
-  decodeYoloV8,
   Detection,
 } from '../services/yolo';
-
-const MODEL_SIZE = 320;
-const PIXELS = MODEL_SIZE * MODEL_SIZE;
 
 export default function HomeScreen() {
   const device = useCameraDevice('back');
@@ -45,84 +34,15 @@ export default function HomeScreen() {
   const [detections, setDetections] = useState<Detection[]>([]);
   const [lastUpdated, setLastUpdated] = useState('');
 
+  const [cameraStatus, setCameraStatus] = useState(
+    'Waiting for camera...'
+  );
+
+  const [cameraError, setCameraError] = useState('');
+
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
     []
-  );
-
-  const actualModel =
-    model.state === 'loaded' ? model.model : undefined;
-
-  const boxedModel = useMemo(
-    () => (
-      actualModel
-        ? NitroModules.box(actualModel)
-        : undefined
-    ),
-    [actualModel]
-  );
-
-  const { resize } = useResizePlugin();
-
-  const updateDetections = Worklets.createRunOnJS(
-    (items: Detection[]) => {
-      setDetections(items);
-      setLastUpdated(new Date().toLocaleTimeString());
-    }
-  );
-
-  const frameProcessor = useFrameProcessor(
-    (frame) => {
-      'worklet';
-
-      if (boxedModel == null) {
-        return;
-      }
-
-      const tflite = boxedModel.unbox();
-
-      // Resize camera frame and convert RGB pixels
-      // to normalized float32 values.
-      const resized = resize(frame, {
-        scale: {
-          width: MODEL_SIZE,
-          height: MODEL_SIZE,
-        },
-        pixelFormat: 'rgb',
-        dataType: 'float32',
-      });
-
-      // The YOLO model expects NCHW:
-      // [1, 3, 320, 320]
-      // Resize plugin produces HWC:
-      // [320, 320, 3]
-      const chw = new Float32Array(3 * PIXELS);
-
-      for (let i = 0; i < PIXELS; i++) {
-        const source = i * 3;
-
-        chw[i] = resized[source];
-        chw[PIXELS + i] = resized[source + 1];
-        chw[2 * PIXELS + i] = resized[source + 2];
-      }
-
-      const inputBuffer = chw.buffer.slice(
-        chw.byteOffset,
-        chw.byteOffset + chw.byteLength
-      );
-
-      // Run offline TensorFlow Lite inference.
-      const outputs = tflite.runSync([inputBuffer]);
-
-      if (outputs.length === 0) {
-        return;
-      }
-
-      const results = decodeYoloV8(outputs[0]);
-
-      updateDetections(results);
-    },
-    [boxedModel, resize, updateDetections]
   );
 
   useEffect(() => {
@@ -134,12 +54,21 @@ export default function HomeScreen() {
   const closeCamera = () => {
     setCameraActive(false);
     setDetections([]);
+    setCameraStatus('Camera stopped');
+    setCameraError('');
+  };
+
+  const startCamera = () => {
+    setCameraError('');
+    setCameraStatus('Starting camera...');
+    setCameraActive(true);
   };
 
   if (!hasPermission) {
     return (
       <View style={styles.center}>
         <Text style={styles.title}>AI My Eye</Text>
+
         <Text style={styles.message}>
           Camera permission is required.
         </Text>
@@ -162,6 +91,7 @@ export default function HomeScreen() {
         <Text style={styles.title}>
           Model loading failed
         </Text>
+
         <Text style={styles.message}>
           {model.error.message}
         </Text>
@@ -176,6 +106,7 @@ export default function HomeScreen() {
           size="large"
           color="#1565C0"
         />
+
         <Text style={styles.message}>
           Loading YOLO AI model...
         </Text>
@@ -200,55 +131,51 @@ export default function HomeScreen() {
           <Camera
             style={StyleSheet.absoluteFill}
             device={device}
-            isActive={true}
-            pixelFormat="yuv"
-            fps={10}
+            isActive={cameraActive}
+            onInitialized={() => {
+              setCameraStatus('Camera initialized');
+            }}
+            onStarted={() => {
+              setCameraStatus('Camera started');
+            }}
+            onStopped={() => {
+              setCameraStatus('Camera stopped');
+            }}
+            onError={(error) => {
+              setCameraStatus('Camera error');
+              setCameraError(
+                `${error.code}: ${error.message}`
+              );
+            }}
           />
 
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
-              LIVE OBJECT DETECTION
+              CAMERA DIAGNOSTICS
             </Text>
+
             <Text style={styles.panelSubtitle}>
-              YOLOv8n · Offline AI
+              Camera status: {cameraStatus}
+            </Text>
+
+            {cameraError ? (
+              <Text style={styles.errorText}>
+                {cameraError}
+              </Text>
+            ) : null}
+
+            <Text style={styles.panelSubtitle}>
+              AI processing temporarily disabled for testing.
             </Text>
           </View>
 
           <View style={styles.bottomPanel}>
             <Text style={styles.sectionTitle}>
-              Detected objects ({detections.length})
+              Camera Test
             </Text>
 
-            <ScrollView
-              style={styles.detectionList}
-              nestedScrollEnabled
-            >
-              {detections.length === 0 ? (
-                <Text style={styles.emptyText}>
-                  Looking for objects...
-                </Text>
-              ) : (
-                detections.map((item, index) => (
-                  <View
-                    key={`${item.classId}-${index}`}
-                    style={styles.detectionItem}
-                  >
-                    <Text style={styles.objectName}>
-                      {item.label}
-                    </Text>
-
-                    <Text style={styles.confidence}>
-                      {(item.confidence * 100).toFixed(1)}%
-                    </Text>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-
-            <Text style={styles.timestamp}>
-              {lastUpdated
-                ? `Updated: ${lastUpdated}`
-                : 'Waiting for first detection'}
+            <Text style={styles.emptyText}>
+              Check whether the camera preview displays your surroundings.
             </Text>
 
             <TouchableOpacity
@@ -268,15 +195,15 @@ export default function HomeScreen() {
           </Text>
 
           <Text style={styles.subtitle}>
-            Live offline object detection
+            Camera diagnostic test
           </Text>
 
           <TouchableOpacity
             style={styles.button}
-            onPress={() => setCameraActive(true)}
+            onPress={startCamera}
           >
             <Text style={styles.buttonText}>
-              Start Detection
+              Start Camera Test
             </Text>
           </TouchableOpacity>
         </View>
@@ -333,7 +260,7 @@ const styles = StyleSheet.create({
     right: 15,
     padding: 14,
     borderRadius: 12,
-    backgroundColor: 'rgba(0,0,0,0.75)',
+    backgroundColor: 'rgba(0,0,0,0.85)',
   },
 
   panelTitle: {
@@ -345,7 +272,13 @@ const styles = StyleSheet.create({
   panelSubtitle: {
     color: '#BBBBBB',
     fontSize: 13,
-    marginTop: 5,
+    marginTop: 7,
+  },
+
+  errorText: {
+    color: '#FF7777',
+    fontSize: 13,
+    marginTop: 8,
   },
 
   bottomPanel: {
@@ -367,39 +300,9 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
 
-  detectionList: {
-    maxHeight: 140,
-  },
-
-  detectionItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: '#444444',
-  },
-
-  objectName: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    textTransform: 'capitalize',
-  },
-
-  confidence: {
-    color: '#81C784',
-    fontSize: 15,
-  },
-
   emptyText: {
     color: '#BBBBBB',
     paddingVertical: 15,
-  },
-
-  timestamp: {
-    color: '#BBBBBB',
-    fontSize: 12,
-    marginTop: 10,
-    marginBottom: 12,
   },
 
   button: {
