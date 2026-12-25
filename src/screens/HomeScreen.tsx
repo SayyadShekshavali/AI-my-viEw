@@ -18,10 +18,6 @@ import {
 
 import { useTensorflowModel } from 'react-native-fast-tflite';
 
-import {
-  Detection,
-} from '../services/yolo';
-
 export default function HomeScreen() {
   const device = useCameraDevice('back');
 
@@ -31,8 +27,6 @@ export default function HomeScreen() {
   } = useCameraPermission();
 
   const [cameraActive, setCameraActive] = useState(false);
-  const [detections, setDetections] = useState<Detection[]>([]);
-  const [lastUpdated, setLastUpdated] = useState('');
 
   const [cameraStatus, setCameraStatus] = useState(
     'Waiting for camera...'
@@ -51,17 +45,33 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
-  const closeCamera = () => {
-    setCameraActive(false);
-    setDetections([]);
-    setCameraStatus('Camera stopped');
-    setCameraError('');
-  };
+  const modelInfo =
+    model.state === 'loaded'
+      ? {
+          inputs: model.model.inputs.map((tensor) => ({
+            name: tensor.name,
+            shape: tensor.shape,
+            dataType: tensor.dataType,
+          })),
+
+          outputs: model.model.outputs.map((tensor) => ({
+            name: tensor.name,
+            shape: tensor.shape,
+            dataType: tensor.dataType,
+          })),
+        }
+      : null;
 
   const startCamera = () => {
     setCameraError('');
     setCameraStatus('Starting camera...');
     setCameraActive(true);
+  };
+
+  const closeCamera = () => {
+    setCameraActive(false);
+    setCameraStatus('Camera stopped');
+    setCameraError('');
   };
 
   if (!hasPermission) {
@@ -151,11 +161,11 @@ export default function HomeScreen() {
 
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
-              CAMERA DIAGNOSTICS
+              YOLO MODEL DIAGNOSTICS
             </Text>
 
             <Text style={styles.panelSubtitle}>
-              Camera status: {cameraStatus}
+              Camera: {cameraStatus}
             </Text>
 
             {cameraError ? (
@@ -165,18 +175,24 @@ export default function HomeScreen() {
             ) : null}
 
             <Text style={styles.panelSubtitle}>
-              AI processing temporarily disabled for testing.
+              Model loaded successfully.
+            </Text>
+
+            <Text style={styles.panelSubtitle}>
+              Live object detection is not enabled yet.
             </Text>
           </View>
 
           <View style={styles.bottomPanel}>
             <Text style={styles.sectionTitle}>
-              Camera Test
+              Model Input Information
             </Text>
 
-            <Text style={styles.emptyText}>
-              Check whether the camera preview displays your surroundings.
-            </Text>
+            <ScrollView style={styles.infoScroll}>
+              <Text style={styles.infoText}>
+                {JSON.stringify(modelInfo, null, 2)}
+              </Text>
+            </ScrollView>
 
             <TouchableOpacity
               style={styles.button}
@@ -189,13 +205,21 @@ export default function HomeScreen() {
           </View>
         </>
       ) : (
-        <View style={styles.home}>
+        <ScrollView contentContainerStyle={styles.home}>
           <Text style={styles.title}>
             AI My Eye
           </Text>
 
           <Text style={styles.subtitle}>
-            Camera diagnostic test
+            Offline YOLOv8n model
+          </Text>
+
+          <Text style={styles.success}>
+            Model loaded successfully
+          </Text>
+
+          <Text style={styles.infoText}>
+            {JSON.stringify(modelInfo, null, 2)}
           </Text>
 
           <TouchableOpacity
@@ -206,7 +230,7 @@ export default function HomeScreen() {
               Start Camera Test
             </Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       )}
     </View>
   );
@@ -227,7 +251,7 @@ const styles = StyleSheet.create({
   },
 
   home: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
@@ -244,6 +268,13 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#555555',
     marginTop: 12,
+  },
+
+  success: {
+    color: '#16803C',
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginTop: 20,
   },
 
   message: {
@@ -286,8 +317,8 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    maxHeight: '45%',
-    backgroundColor: 'rgba(0,0,0,0.88)',
+    height: '55%',
+    backgroundColor: 'rgba(0,0,0,0.90)',
     padding: 16,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
@@ -300,9 +331,14 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
 
-  emptyText: {
-    color: '#BBBBBB',
-    paddingVertical: 15,
+  infoScroll: {
+    flex: 1,
+  },
+
+  infoText: {
+    color: '#333333',
+    fontSize: 12,
+    marginTop: 16,
   },
 
   button: {
@@ -311,7 +347,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 25,
     borderRadius: 12,
     alignItems: 'center',
-    marginTop: 12,
+    marginTop: 16,
   },
 
   buttonText: {
