@@ -7,6 +7,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
+  useWindowDimensions,
 } from 'react-native';
 
 import {
@@ -34,6 +35,12 @@ const MODEL_SIZE = 320;
 const PIXEL_COUNT = MODEL_SIZE * MODEL_SIZE;
 
 export default function HomeScreen() {
+  // Screen dimensions for bounding boxes.
+  const {
+    width: screenWidth,
+    height: screenHeight,
+  } = useWindowDimensions();
+
   const device = useCameraDevice('back');
 
   const {
@@ -55,6 +62,7 @@ export default function HomeScreen() {
     'Waiting for detection...'
   );
 
+  // Load offline YOLOv8n model.
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
     []
@@ -65,6 +73,7 @@ export default function HomeScreen() {
       ? model.model
       : undefined;
 
+  // Prepare model for VisionCamera.
   const boxedModel = useMemo(
     () =>
       actualModel != null
@@ -81,6 +90,7 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
+  // Transfer detection results to React Native.
   const updateResults = Worklets.createRunOnJS(
     (items: Detection[], message: string) => {
       setDetections(items);
@@ -88,6 +98,7 @@ export default function HomeScreen() {
     }
   );
 
+  // Live YOLO frame processor.
   const frameProcessor = useFrameProcessor(
     (frame) => {
       'worklet';
@@ -102,6 +113,7 @@ export default function HomeScreen() {
         try {
           const tflite = boxedModel.unbox();
 
+          // Resize frame to 320x320 RGB float32.
           const resized = resize(frame, {
             scale: {
               width: MODEL_SIZE,
@@ -111,6 +123,7 @@ export default function HomeScreen() {
             dataType: 'float32',
           });
 
+          // Convert RGB HWC to NCHW.
           const chw = new Float32Array(
             3 * PIXEL_COUNT
           );
@@ -127,6 +140,7 @@ export default function HomeScreen() {
               resized[sourceIndex + 2];
           }
 
+          // Run offline TFLite inference.
           const outputs = tflite.runSync([
             chw.buffer,
           ]);
@@ -142,6 +156,7 @@ export default function HomeScreen() {
             return;
           }
 
+          // Decode YOLO predictions.
           const results = decodeYoloV8(
             outputs[0]
           );
@@ -268,7 +283,7 @@ export default function HomeScreen() {
             }}
           />
 
-          {/* Bounding boxes and labels */}
+          {/* Bounding boxes and object labels */}
           <View
             pointerEvents="none"
             style={StyleSheet.absoluteFill}
@@ -279,7 +294,7 @@ export default function HomeScreen() {
                 style={[
                   styles.detectionBox,
                   {
-                    left: item.x *  screenWidth,
+                    left: item.x * screenWidth,
                     top: item.y * screenHeight,
                     width: item.width * screenWidth,
                     height: item.height * screenHeight,
@@ -296,7 +311,7 @@ export default function HomeScreen() {
             ))}
           </View>
 
-          {/* Top status */}
+          {/* Top status panel */}
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
               AI MY EYE
@@ -317,7 +332,7 @@ export default function HomeScreen() {
             ) : null}
           </View>
 
-          {/* Bottom control panel */}
+          {/* Bottom controls */}
           <View style={styles.bottomPanel}>
             <Text style={styles.sectionTitle}>
               LIVE OBJECT DETECTION
