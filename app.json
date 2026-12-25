@@ -7,7 +7,7 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
-    "icon": "./assets/images/logo.webp",
+    "icon": "./assets/images/icon.png",
     "assetBundlePatterns": [
       "**/*"
     ],
@@ -34,7 +34,7 @@
     "android": {
       "package": "com.aimyeye.assistant",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/logo.webp",
+        "foregroundImage": "./assets/images/icon.png",
         "backgroundColor": "#FFFFFF"
       }
     },
