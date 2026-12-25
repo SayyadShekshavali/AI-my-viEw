@@ -7,7 +7,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  useWindowDimensions,
 } from 'react-native';
 
 import {
@@ -42,9 +41,6 @@ export default function HomeScreen() {
     requestPermission,
   } = useCameraPermission();
 
-  const { width: screenWidth, height: screenHeight } =
-    useWindowDimensions();
-
   const [cameraActive, setCameraActive] = useState(false);
 
   const [detections, setDetections] = useState<Detection[]>([]);
@@ -59,7 +55,6 @@ export default function HomeScreen() {
     'Waiting for detection...'
   );
 
-  // Load the offline YOLOv8n model.
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
     []
@@ -70,7 +65,6 @@ export default function HomeScreen() {
       ? model.model
       : undefined;
 
-  // Prepare the model for VisionCamera.
   const boxedModel = useMemo(
     () =>
       actualModel != null
@@ -79,7 +73,6 @@ export default function HomeScreen() {
     [actualModel]
   );
 
-  // Camera image resize plugin.
   const { resize } = useResizePlugin();
 
   useEffect(() => {
@@ -88,7 +81,6 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
-  // Send detection results to React Native.
   const updateResults = Worklets.createRunOnJS(
     (items: Detection[], message: string) => {
       setDetections(items);
@@ -96,7 +88,6 @@ export default function HomeScreen() {
     }
   );
 
-  // YOLO live frame processor.
   const frameProcessor = useFrameProcessor(
     (frame) => {
       'worklet';
@@ -111,7 +102,6 @@ export default function HomeScreen() {
         try {
           const tflite = boxedModel.unbox();
 
-          // Resize frame to 320 x 320 RGB float32.
           const resized = resize(frame, {
             scale: {
               width: MODEL_SIZE,
@@ -121,7 +111,6 @@ export default function HomeScreen() {
             dataType: 'float32',
           });
 
-          // Convert RGB HWC to NCHW.
           const chw = new Float32Array(
             3 * PIXEL_COUNT
           );
@@ -138,7 +127,6 @@ export default function HomeScreen() {
               resized[sourceIndex + 2];
           }
 
-          // Run offline inference.
           const outputs = tflite.runSync([
             chw.buffer,
           ]);
@@ -154,7 +142,6 @@ export default function HomeScreen() {
             return;
           }
 
-          // Decode YOLO predictions.
           const results = decodeYoloV8(
             outputs[0]
           );
@@ -194,7 +181,9 @@ export default function HomeScreen() {
   if (!hasPermission) {
     return (
       <View style={styles.center}>
-        <Text style={styles.title}>AI My Eye</Text>
+        <Text style={styles.title}>
+          AI My Eye
+        </Text>
 
         <Text style={styles.message}>
           Camera permission is required.
@@ -255,7 +244,7 @@ export default function HomeScreen() {
     <View style={styles.container}>
       {cameraActive ? (
         <>
-          {/* Live camera preview */}
+          {/* Camera preview */}
           <Camera
             style={StyleSheet.absoluteFill}
             device={device}
@@ -279,7 +268,7 @@ export default function HomeScreen() {
             }}
           />
 
-          {/* Object bounding boxes and labels */}
+          {/* Bounding boxes and labels */}
           <View
             pointerEvents="none"
             style={StyleSheet.absoluteFill}
@@ -290,7 +279,7 @@ export default function HomeScreen() {
                 style={[
                   styles.detectionBox,
                   {
-                    left: item.x * screenWidth,
+                    left: item.x *  screenWidth,
                     top: item.y * screenHeight,
                     width: item.width * screenWidth,
                     height: item.height * screenHeight,
@@ -299,7 +288,7 @@ export default function HomeScreen() {
               >
                 <View style={styles.boxLabel}>
                   <Text style={styles.boxLabelText}>
-                    {item.label} {' '}
+                    {item.label}{' '}
                     {(item.confidence * 100).toFixed(0)}%
                   </Text>
                 </View>
@@ -307,7 +296,7 @@ export default function HomeScreen() {
             ))}
           </View>
 
-          {/* Top information panel */}
+          {/* Top status */}
           <View style={styles.topPanel}>
             <Text style={styles.panelTitle}>
               AI MY EYE
@@ -336,7 +325,7 @@ export default function HomeScreen() {
 
             <Text style={styles.emptyText}>
               {detections.length > 0
-                ? `${detections.length} objects detected. Green boxes show their locations.`
+                ? `${detections.length} objects detected.`
                 : 'Looking for objects...'}
             </Text>
 
@@ -436,6 +425,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: 'rgba(0,0,0,0.85)',
     zIndex: 10,
+    elevation: 10,
   },
 
   panelTitle: {
@@ -456,29 +446,34 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
 
-  // Green bounding rectangle.
   detectionBox: {
     position: 'absolute',
-    borderWidth: 3,
+    borderWidth: 4,
     borderColor: '#00FF00',
-    borderRadius: 3,
-    zIndex: 5,
+    backgroundColor: 'rgba(0,255,0,0.06)',
+    borderRadius: 2,
+    zIndex: 20,
+    elevation: 20,
+    overflow: 'visible',
   },
 
-  // Object name and confidence label.
   boxLabel: {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    backgroundColor: '#00AA00',
-    paddingHorizontal: 7,
-    paddingVertical: 4,
-    borderRadius: 3,
+    bottom: '100%',
+    left: -4,
+    backgroundColor: '#00CC00',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderTopLeftRadius: 5,
+    borderTopRightRadius: 5,
+    minWidth: 75,
+    zIndex: 21,
+    elevation: 21,
   },
 
   boxLabelText: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: 'bold',
     textTransform: 'capitalize',
   },
@@ -493,6 +488,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     zIndex: 10,
+    elevation: 10,
   },
 
   sectionTitle: {
