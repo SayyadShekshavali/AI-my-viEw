@@ -7,7 +7,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  ScrollView,
 } from 'react-native';
 
 import {
@@ -31,9 +30,14 @@ import {
 const MODEL_SIZE = 320;
 const PIXEL_COUNT = MODEL_SIZE * MODEL_SIZE;
 
-type FrameSize = {
+type FrameInfo = {
   width: number;
   height: number;
+  orientation:
+    | 'portrait'
+    | 'portrait-upside-down'
+    | 'landscape-left'
+    | 'landscape-right';
 };
 
 export default function HomeScreen() {
@@ -45,27 +49,21 @@ export default function HomeScreen() {
   } = useCameraPermission();
 
   const [cameraActive, setCameraActive] = useState(false);
+
   const [detections, setDetections] = useState<Detection[]>([]);
 
-  const [cameraStatus, setCameraStatus] = useState(
-    'Waiting for camera...'
-  );
+  const [frameInfo, setFrameInfo] = useState<FrameInfo>({
+    width: 0,
+    height: 0,
+    orientation: 'portrait',
+  });
+
+  const [previewSize, setPreviewSize] = useState({
+    width: 0,
+    height: 0,
+  });
 
   const [cameraError, setCameraError] = useState('');
-
-  const [inferenceStatus, setInferenceStatus] = useState(
-    'Waiting for detection...'
-  );
-
-  const [previewSize, setPreviewSize] = useState<FrameSize>({
-    width: 0,
-    height: 0,
-  });
-
-  const [frameSize, setFrameSize] = useState<FrameSize>({
-    width: 0,
-    height: 0,
-  });
 
   const model = useTensorflowModel(
     require('../../assets/models/yolov8n.tflite'),
@@ -93,21 +91,22 @@ export default function HomeScreen() {
     }
   }, [hasPermission, requestPermission]);
 
-  // Send detections and original frame dimensions to React Native.
   const updateResults = Worklets.createRunOnJS(
     (
       items: Detection[],
-      message: string,
       width: number,
-      height: number
+      height: number,
+      orientation: FrameInfo['orientation']
     ) => {
       setDetections(items);
-      setInferenceStatus(message);
-      setFrameSize({ width, height });
+      setFrameInfo({
+        width,
+        height,
+        orientation,
+      });
     }
   );
 
-  // YOLO frame processor.
   const frameProcessor = useFrameProcessor(
     (frame) => {
       'worklet';
@@ -131,7 +130,6 @@ export default function HomeScreen() {
             dataType: 'float32',
           });
 
-          // Convert RGB HWC into NCHW.
           const chw = new Float32Array(
             3 * PIXEL_COUNT
           );
@@ -158,9 +156,9 @@ export default function HomeScreen() {
           ) {
             updateResults(
               [],
-              'Model returned no output.',
               frame.width,
-              frame.height
+              frame.height,
+              frame.orientation
             );
             return;
           }
@@ -171,17 +169,17 @@ export default function HomeScreen() {
 
           updateResults(
             results,
-            `Detection active: ${results.length} objects found.`,
             frame.width,
-            frame.height
+            frame.height,
+            frame.orientation
           );
 
         } catch (error) {
           updateResults(
             [],
-            `Inference error: ${String(error)}`,
             frame.width,
-            frame.height
+            frame.height,
+            frame.orientation
           );
         }
       });
@@ -189,35 +187,75 @@ export default function HomeScreen() {
     [boxedModel, resize, updateResults]
   );
 
-  // Map model boxes from the square center-cropped image
-  // onto the camera preview using center-crop/cover geometry.
+  // Convert model coordinates into portrait preview coordinates.
   const getBoxStyle = (item: Detection) => {
+    const W = frameInfo.width;
+    const H = frameInfo.height;
+
     const viewW = previewSize.width;
     const viewH = previewSize.height;
-    const sourceW = frameSize.width;
-    const sourceH = frameSize.height;
 
-    if (
-      viewW <= 0 ||
-      viewH <= 0 ||
-      sourceW <= 0 ||
-      sourceH <= 0
-    ) {
+    if (!W || !H || !viewW || !viewH) {
       return {
-        left: item.x * viewW,
-        top: item.y * viewH,
-        width: item.width * viewW,
-        height: item.height * viewH,
+        left: 0,
+        top: 0,
+        width: 0,
+        height: 0,
       };
     }
 
-    // Resize plugin center-crops the source to a square.
-    const cropSize = Math.min(sourceW, sourceH);
+    // The resize plugin center-crops the frame to a square.
+    const cropSize = Math.min(W, H);
 
-    const cropLeft = (sourceW - cropSize) / 2;
-    const cropTop = (sourceH - cropSize) / 2;
+    const cropLeft = (W - cropSize) / 2;
+    const cropTop = (H - cropSize) / 2;
 
-    // Camera preview uses a cover-style center crop.
+    // Convert normalized YOLO coordinates to frame coordinates.
+    const x1 = cropLeft + item.x * cropSize;
+    const y1 = cropTop + item.y * cropSize;
+    const x2 = x1 + item.width * cropSize;
+    const y2 = y1 + item.height * cropSize;
+
+    // Rotate all four corners into portrait orientation.
+    const rotatePoint = (x: number, y: number) => {
+      switch (frameInfo.orientation) {
+        case 'landscape-right':
+          return { x: H - y, y: x };
+
+        case 'landscape-left':
+          return { x: y, y: W - x };
+
+        case 'portrait-upside-down':
+          return { x: W - x, y: H - y };
+
+        default:
+          return { x, y };
+      }
+    };
+
+    const points = [
+      rotatePoint(x1, y1),
+      rotatePoint(x2, y1),
+      rotatePoint(x1, y2),
+      rotatePoint(x2, y2),
+    ];
+
+    const xs = points.map((point) => point.x);
+    const ys = points.map((point) => point.y);
+
+    const left = Math.min(...xs);
+    const top = Math.min(...ys);
+    const right = Math.max(...xs);
+    const bottom = Math.max(...ys);
+
+    const rotated =
+      frameInfo.orientation === 'landscape-left' ||
+      frameInfo.orientation === 'landscape-right';
+
+    const sourceW = rotated ? H : W;
+    const sourceH = rotated ? W : H;
+
+    // Match the camera preview's center-crop / cover scaling.
     const scale = Math.max(
       viewW / sourceW,
       viewH / sourceH
@@ -226,33 +264,28 @@ export default function HomeScreen() {
     const offsetX = (sourceW * scale - viewW) / 2;
     const offsetY = (sourceH * scale - viewH) / 2;
 
+    const boxLeft = left * scale - offsetX;
+    const boxTop = top * scale - offsetY;
+    const boxWidth = (right - left) * scale;
+    const boxHeight = (bottom - top) * scale;
+
     return {
-      left:
-        (cropLeft + item.x * cropSize) * scale -
-        offsetX,
-
-      top:
-        (cropTop + item.y * cropSize) * scale -
-        offsetY,
-
-      width: item.width * cropSize * scale,
-      height: item.height * cropSize * scale,
+      left: boxLeft,
+      top: boxTop,
+      width: boxWidth,
+      height: boxHeight,
     };
   };
 
   const startCamera = () => {
     setCameraError('');
     setDetections([]);
-    setInferenceStatus('Starting detection...');
-    setCameraStatus('Starting camera...');
     setCameraActive(true);
   };
 
   const closeCamera = () => {
     setCameraActive(false);
     setDetections([]);
-    setCameraStatus('Camera stopped');
-    setInferenceStatus('Detection stopped');
     setCameraError('');
   };
 
@@ -320,7 +353,9 @@ export default function HomeScreen() {
     <View
       style={styles.container}
       onLayout={(event) => {
-        const { width, height } = event.nativeEvent.layout;
+        const { width, height } =
+          event.nativeEvent.layout;
+
         setPreviewSize({ width, height });
       }}
     >
@@ -333,118 +368,75 @@ export default function HomeScreen() {
             pixelFormat="yuv"
             androidPreviewViewType="texture-view"
             frameProcessor={frameProcessor}
-            onInitialized={() => {
-              setCameraStatus('Camera initialized');
-            }}
-            onStarted={() => {
-              setCameraStatus('Camera started');
-            }}
-            onStopped={() => {
-              setCameraStatus('Camera stopped');
-            }}
             onError={(error) => {
-              setCameraStatus('Camera error');
               setCameraError(
                 `${error.code}: ${error.message}`
               );
             }}
           />
 
-          {/* Object bounding boxes and labels */}
+          {/* Draw only object boxes and labels. */}
           <View
             pointerEvents="none"
             style={StyleSheet.absoluteFill}
           >
-            {detections.map((item, index) => (
-              <View
-                key={`${item.classId}-${index}`}
-                style={[
-                  styles.detectionBox,
-                  getBoxStyle(item),
-                ]}
-              >
-                <View style={styles.boxLabel}>
-                  <Text style={styles.boxLabelText}>
-                    {item.label}{' '}
-                    {(item.confidence * 100).toFixed(0)}%
-                  </Text>
+            {detections.map((item, index) => {
+              const box = getBoxStyle(item);
+
+              if (
+                box.width <= 1 ||
+                box.height <= 1 ||
+                box.left + box.width < 0 ||
+                box.top + box.height < 0 ||
+                box.left > previewSize.width ||
+                box.top > previewSize.height
+              ) {
+                return null;
+              }
+
+              return (
+                <View
+                  key={`${item.classId}-${index}`}
+                  style={[
+                    styles.detectionBox,
+                    box,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.boxLabel,
+                      {
+                        top: box.top < 30 ? 0 : -29,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.boxLabelText}>
+                      {item.label}{' '}
+                      {(item.confidence * 100).toFixed(0)}%
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            ))}
+              );
+            })}
           </View>
 
-          {/* Camera status */}
-          <View style={styles.topPanel}>
-            <Text style={styles.panelTitle}>
-              AI MY EYE
+          {/* Small stop button, no bottom panel. */}
+          <TouchableOpacity
+            style={styles.stopButton}
+            onPress={closeCamera}
+          >
+            <Text style={styles.stopButtonText}>
+              STOP
             </Text>
+          </TouchableOpacity>
 
-            <Text style={styles.panelSubtitle}>
-              Camera: {cameraStatus}
-            </Text>
-
-            <Text style={styles.panelSubtitle}>
-              {inferenceStatus}
-            </Text>
-
-            {cameraError ? (
+          {cameraError ? (
+            <View style={styles.errorPanel}>
               <Text style={styles.errorText}>
                 {cameraError}
               </Text>
-            ) : null}
-          </View>
-
-          {/* Detection names and scores */}
-          <View style={styles.bottomPanel}>
-            <Text style={styles.sectionTitle}>
-              LIVE OBJECT DETECTION
-            </Text>
-
-            <Text style={styles.countText}>
-              {detections.length} objects detected
-            </Text>
-
-            <ScrollView
-              style={styles.detectionList}
-              contentContainerStyle={styles.detectionListContent}
-            >
-              {detections.length === 0 ? (
-                <Text style={styles.emptyText}>
-                  Looking for objects...
-                </Text>
-              ) : (
-                detections.map((item, index) => (
-                  <View
-                    key={`${item.classId}-${index}`}
-                    style={styles.detectionItem}
-                  >
-                    <View style={styles.objectDetails}>
-                      <Text style={styles.objectName}>
-                        {item.label}
-                      </Text>
-
-                      <Text style={styles.confidence}>
-                        Confidence: {(item.confidence * 100).toFixed(1)}%
-                      </Text>
-                    </View>
-
-                    <Text style={styles.objectNumber}>
-                      #{index + 1}
-                    </Text>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-
-            <TouchableOpacity
-              style={styles.button}
-              onPress={closeCamera}
-            >
-              <Text style={styles.buttonText}>
-                Stop Detection
-              </Text>
-            </TouchableOpacity>
-          </View>
+            </View>
+          ) : null}
         </>
       ) : (
         <View style={styles.home}>
@@ -523,36 +515,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  topPanel: {
-    position: 'absolute',
-    top: 12,
-    left: 15,
-    right: 15,
-    padding: 14,
-    borderRadius: 12,
-    backgroundColor: 'rgba(0,0,0,0.85)',
-    zIndex: 10,
-    elevation: 10,
-  },
-
-  panelTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: 'bold',
-  },
-
-  panelSubtitle: {
-    color: '#DDDDDD',
-    fontSize: 13,
-    marginTop: 7,
-  },
-
-  errorText: {
-    color: '#FF7777',
-    fontSize: 13,
-    marginTop: 8,
-  },
-
   detectionBox: {
     position: 'absolute',
     borderWidth: 3,
@@ -566,7 +528,6 @@ const styles = StyleSheet.create({
 
   boxLabel: {
     position: 'absolute',
-    bottom: '100%',
     left: -3,
     backgroundColor: '#00AA00',
     paddingHorizontal: 8,
@@ -577,82 +538,42 @@ const styles = StyleSheet.create({
 
   boxLabelText: {
     color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+
+  stopButton: {
+    position: 'absolute',
+    top: 45,
+    right: 18,
+    backgroundColor: '#D32F2F',
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 10,
+    zIndex: 30,
+    elevation: 30,
+  },
+
+  stopButtonText: {
+    color: '#FFFFFF',
     fontSize: 13,
     fontWeight: 'bold',
-    textTransform: 'capitalize',
   },
 
-  bottomPanel: {
+  errorPanel: {
     position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    maxHeight: '45%',
-    backgroundColor: 'rgba(0,0,0,0.92)',
-    padding: 16,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    zIndex: 10,
-    elevation: 10,
+    bottom: 20,
+    left: 15,
+    right: 15,
+    backgroundColor: '#990000',
+    padding: 10,
+    borderRadius: 8,
   },
 
-  sectionTitle: {
+  errorText: {
     color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: 'bold',
-  },
-
-  countText: {
-    color: '#BBBBBB',
-    fontSize: 14,
-    marginTop: 8,
-  },
-
-  detectionList: {
-    flexGrow: 0,
-    maxHeight: 160,
-    marginTop: 8,
-  },
-
-  detectionListContent: {
-    paddingBottom: 5,
-  },
-
-  detectionItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: '#444444',
-  },
-
-  objectDetails: {
-    flex: 1,
-  },
-
-  objectName: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-    textTransform: 'capitalize',
-  },
-
-  confidence: {
-    color: '#BBBBBB',
     fontSize: 12,
-    marginTop: 3,
-  },
-
-  objectNumber: {
-    color: '#00FF00',
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-
-  emptyText: {
-    color: '#BBBBBB',
-    paddingVertical: 12,
   },
 
   button: {
@@ -661,7 +582,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 25,
     borderRadius: 12,
     alignItems: 'center',
-    marginTop: 12,
+    marginTop: 20,
   },
 
   buttonText: {
