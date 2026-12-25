@@ -34,7 +34,11 @@ jobs:
 
       - name: Install Android SDK components
         run: |
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          sdkmanager \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.0.12077973" \
+            "cmake;3.22.1"
 
       - name: Install dependencies
         run: npm install
@@ -55,6 +59,31 @@ jobs:
             --output ./artifacts/ai-my-eye.apk
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Verify APK
+        run: |
+          APK="./artifacts/ai-my-eye.apk"
+
+          echo "===== APK FILE ====="
+          ls -lh "$APK"
+          file "$APK"
+
+          echo "===== ZIP INTEGRITY ====="
+          unzip -t "$APK"
+
+          echo "===== FIND ANDROID BUILD TOOLS ====="
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" \
+            -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+
+          echo "Using: $BUILD_TOOLS_DIR"
+
+          echo "===== APK SIGNATURE ====="
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
+
+          echo "===== ANDROID PACKAGE DETAILS ====="
+          "$BUILD_TOOLS_DIR/aapt" dump badging "$APK" | head -n 15
+
+          echo "===== APK VERIFICATION COMPLETE ====="
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
